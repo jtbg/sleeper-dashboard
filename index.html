@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sleeper League Matchup Explorer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">S</div>
+        <div>
+          <h1 class="brand-title">Sleeper Matchup Explorer</h1>
+          <p class="brand-subtitle">Teams, standings &amp; all weekly matchup scores via the Sleeper API</p>
+        </div>
+      </div>
+
+      <form id="league-form" class="league-form" novalidate>
+        <label class="sr-only" for="league-id-input">Sleeper League ID</label>
+        <div class="input-group">
+          <input
+            id="league-id-input"
+            type="text"
+            inputmode="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Enter Sleeper League ID (or paste Sleeper league URL)..."
+            aria-label="Sleeper League ID"
+          />
+          <button id="load-league-btn" type="submit" class="btn btn-primary">
+            Load League
+          </button>
+        </div>
+        <button id="demo-league-btn" type="button" class="btn btn-secondary" title="Preview with realistic sample league data">
+          Demo League
+        </button>
+      </form>
+    </header>
+
+    <div id="recent-leagues-bar" class="recent-bar hidden" aria-label="Recent leagues">
+      <span class="recent-label">Recent:</span>
+      <div id="recent-leagues-list" class="recent-chips"></div>
+    </div>
+
+    <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite">
+      <div class="status-banner-inner">
+        <span id="status-spinner" class="spinner hidden" aria-hidden="true"></span>
+        <span id="status-message"></span>
+      </div>
+      <div id="progress-track" class="progress-track hidden">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+    </div>
+
+    <main id="main-content" class="main-content">
+      <!-- Empty / Welcome State -->
+      <section id="welcome-state" class="welcome-card">
+        <div class="welcome-badge">Sleeper API v1 &bull; Read-Only &bull; No Auth Required</div>
+        <h2>Inspect any Sleeper fantasy league</h2>
+        <p class="welcome-copy">
+          Enter a Sleeper <strong>League ID</strong> above to fetch every team in the league along with
+          all weekly head-to-head matchup scores, standings, and a full season score matrix.
+        </p>
+
+        <div class="welcome-steps">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <div>
+              <h3>Find your League ID</h3>
+              <p>
+                Open your league on <code>sleeper.com</code> and copy the number from the URL
+                (<code>sleeper.com/leagues/&lt;league_id&gt;</code>), or look under League Settings in the Sleeper app.
+              </p>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <div>
+              <h3>Fetch Teams &amp; Matchups</h3>
+              <p>
+                The app queries <code>/league</code>, <code>/users</code>, <code>/rosters</code>, and
+                <code>/matchups/&lt;week&gt;</code> for every scored week in the season.
+              </p>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <div>
+              <h3>Filter &amp; Export</h3>
+              <p>
+                Browse week-by-week matchups, check the full season score matrix, filter by team,
+                or export all weekly scores to CSV or JSON.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="welcome-actions">
+          <button id="welcome-demo-btn" type="button" class="btn btn-primary">
+            Try Interactive Demo League
+          </button>
+          <a class="btn btn-ghost" href="https://docs.sleeper.com/" target="_blank" rel="noopener noreferrer">
+            Sleeper API Docs &nearr;
+          </a>
+        </div>
+      </section>
+
+      <!-- Loaded League Dashboard -->
+      <section id="dashboard" class="dashboard hidden">
+        <!-- League Banner -->
+        <div class="league-banner">
+          <div class="league-identity">
+            <div id="league-avatar" class="league-avatar" aria-hidden="true"></div>
+            <div>
+              <div class="league-title-row">
+                <h2 id="league-name" class="league-name"></h2>
+                <span id="league-status-badge" class="pill pill-accent"></span>
+                <span id="demo-badge" class="pill pill-warn hidden">Demo Data</span>
+              </div>
+              <div id="league-meta" class="league-meta"></div>
+            </div>
+          </div>
+
+          <div class="league-actions">
+            <button id="export-csv-btn" type="button" class="btn btn-secondary">Export CSV</button>
+            <button id="export-json-btn" type="button" class="btn btn-secondary">Export JSON</button>
+            <button id="refresh-league-btn" type="button" class="btn btn-ghost" title="Reload latest scores from Sleeper">
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <!-- KPI Summary Cards -->
+        <div id="kpi-grid" class="kpi-grid"></div>
+
+        <!-- Navigation Tabs & Filters -->
+        <div class="toolbar">
+          <div class="tabs" role="tablist" aria-label="League Views">
+            <button
+              class="tab-btn active"
+              role="tab"
+              aria-selected="true"
+              data-tab="matchups"
+              id="tab-matchups"
+            >
+              Weekly Matchups
+            </button>
+            <button
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="teams"
+              id="tab-teams"
+            >
+              Teams &amp; Standings
+            </button>
+            <button
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="matrix"
+              id="tab-matrix"
+            >
+              All-Weeks Score Matrix
+            </button>
+            <button
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="median"
+              id="tab-median"
+            >
+              vs. League Median
+            </button>
+          </div>
+
+          <div class="filter-controls" id="toolbar-controls">
+            <label class="toggle-control" id="median-toggle-wrap" title="Overlay Sleeper's extra game vs. weekly league median on regular-season weeks">
+              <input type="checkbox" id="median-toggle" />
+              <span class="toggle-slider" aria-hidden="true"></span>
+              <span class="toggle-text">League Median Overlay</span>
+            </label>
+            <label class="filter-label" for="team-filter" id="matchup-filters">
+              <span>Team</span>
+              <select id="team-filter">
+                <option value="all">All Teams</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 1: Weekly Matchups -->
+        <div id="panel-matchups" class="tab-panel" role="tabpanel" aria-labelledby="tab-matchups">
+          <div id="week-pills" class="week-pills" role="group" aria-label="Select week"></div>
+          <div id="matchups-container" class="weeks-stack"></div>
+        </div>
+
+        <!-- Tab 2: Teams & Standings -->
+        <div id="panel-teams" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-teams">
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="data-table" id="teams-table">
+                <thead>
+                  <tr>
+                    <th class="col-rank">#</th>
+                    <th>Team &amp; Manager</th>
+                    <th class="num">Record</th>
+                    <th class="num">Win %</th>
+                    <th class="num">Points For</th>
+                    <th class="num">Points Against</th>
+                    <th class="num">Weekly Avg</th>
+                    <th class="num">High Week</th>
+                    <th class="num">Low Week</th>
+                  </tr>
+                </thead>
+                <tbody id="teams-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: All-Weeks Score Matrix -->
+        <div id="panel-matrix" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-matrix">
+          <div class="matrix-legend">
+            <span class="legend-item"><span class="swatch swatch-win"></span> Win</span>
+            <span class="legend-item"><span class="swatch swatch-loss"></span> Loss</span>
+            <span class="legend-item"><span class="swatch swatch-tie"></span> Tie</span>
+            <span class="legend-item"><span class="swatch swatch-high"></span> Weekly High Score</span>
+          </div>
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="data-table matrix-table" id="matrix-table">
+                <thead id="matrix-thead"></thead>
+                <tbody id="matrix-tbody"></tbody>
+                <tfoot id="matrix-tfoot"></tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Extra Game vs. League Median Simulation -->
+        <div id="panel-median" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-median">
+          <div id="median-banner" class="median-banner"></div>
+          <div id="median-kpi-grid" class="kpi-grid median-kpi-grid"></div>
+
+          <div class="section-heading-row">
+            <h3>Standings Comparison: Head-to-Head vs. With League Median</h3>
+            <span class="section-hint">Click any team to filter their weekly matchups</span>
+          </div>
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="data-table" id="median-standings-table">
+                <thead>
+                  <tr>
+                    <th class="col-rank">New #</th>
+                    <th class="num">Shift</th>
+                    <th>Team &amp; Manager</th>
+                    <th class="num">H2H Record</th>
+                    <th class="num">vs. Median</th>
+                    <th class="num">Combined</th>
+                    <th class="num">Win %</th>
+                    <th class="num" title="Weekly outcomes: 2-0 (Won Both) / 1-1 (Split) / 0-2 (Lost Both)">2-0 / 1-1 / 0-2</th>
+                    <th class="num">Points For</th>
+                  </tr>
+                </thead>
+                <tbody id="median-standings-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="section-heading-row median-weeks-heading">
+            <h3>Weekly League Median Results</h3>
+            <span class="section-hint">Regular-season weeks only &bull; Above median = +1 Win, Below = +1 Loss</span>
+          </div>
+          <div id="median-weeks-container" class="median-weeks-grid"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Powered by the public <a href="https://docs.sleeper.com/" target="_blank" rel="noopener noreferrer">Sleeper API</a></span>
+      <span id="api-mode-indicator" class="footer-muted"></span>
+    </footer>
+  </div>
+
+  <script defer src="api.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>
