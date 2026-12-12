@@ -3,6 +3,7 @@
 
   const RECENT_STORAGE_KEY = 'sleeper_explorer_recent_leagues_v1';
   const MAX_RECENT = 6;
+  const TX_PAGE_SIZE = 25;
 
   const state = {
     bundle: null,
@@ -11,7 +12,13 @@
     selectedWeek: 'all',
     selectedRosterId: 'all',
     showMedianOverlay: false,
-    abortController: null
+    txTypeFilter: 'all',
+    txRosterFilter: 'all',
+    txSortBy: 'impact',
+    txLimit: TX_PAGE_SIZE,
+    playersLoading: false,
+    abortController: null,
+    playersAbortController: null
   };
 
   // DOM References
@@ -48,6 +55,7 @@
     panelTeams: document.getElementById('panel-teams'),
     panelMatrix: document.getElementById('panel-matrix'),
     panelMedian: document.getElementById('panel-median'),
+    panelTransactions: document.getElementById('panel-transactions'),
     weekPills: document.getElementById('week-pills'),
     matchupsContainer: document.getElementById('matchups-container'),
     teamsTbody: document.getElementById('teams-tbody'),
@@ -58,6 +66,17 @@
     medianKpiGrid: document.getElementById('median-kpi-grid'),
     medianStandingsTbody: document.getElementById('median-standings-tbody'),
     medianWeeksContainer: document.getElementById('median-weeks-container'),
+    txBanner: document.getElementById('tx-banner'),
+    txKpiGrid: document.getElementById('tx-kpi-grid'),
+    txTypePills: document.getElementById('tx-type-pills'),
+    txTeamFilter: document.getElementById('tx-team-filter'),
+    txSort: document.getElementById('tx-sort'),
+    txCountLabel: document.getElementById('tx-count-label'),
+    txList: document.getElementById('tx-list'),
+    txPagination: document.getElementById('tx-pagination'),
+    txLoadMoreBtn: document.getElementById('tx-load-more-btn'),
+    txShowAllBtn: document.getElementById('tx-show-all-btn'),
+    txManagersTbody: document.getElementById('tx-managers-tbody'),
     apiModeIndicator: document.getElementById('api-mode-indicator')
   };
 
@@ -94,11 +113,10 @@
   function renderAvatarHtml(avatarUrl, name, className) {
     const cls = className || 'avatar';
     const initials = escapeHtml(getInitials(name));
-    if (avatarUrl) {
+    if (avatarUrl && /^https?:\/\//i.test(avatarUrl)) {
       return (
         '<div class="' + cls + '">' +
-        '<img src="' + escapeHtml(avatarUrl) + '" alt="" loading="lazy" ' +
-        'onerror="this.remove(); this.parentNode.textContent=\'' + initials + '\';" />' +
+        '<img src="' + escapeHtml(avatarUrl) + '" alt="" loading="lazy" data-fallback-initials="' + initials + '" />' +
         '</div>'
       );
     }
@@ -203,6 +221,10 @@
     if (state.abortController) {
       state.abortController.abort();
     }
+    if (state.playersAbortController) {
+      state.playersAbortController.abort();
+      state.playersAbortController = null;
+    }
     const controller = new AbortController();
     state.abortController = controller;
 
@@ -226,20 +248,32 @@
       state.isDemo = false;
       state.selectedWeek = 'all';
       state.selectedRosterId = 'all';
+      state.txTypeFilter = 'all';
+      state.txRosterFilter = 'all';
+      state.txSortBy = 'impact';
+      state.txLimit = TX_PAGE_SIZE;
+      state.playersLoading = false;
       state.showMedianOverlay = Boolean(bundle.medianAnalysis && bundle.medianAnalysis.isAlreadyEnabled);
       el.medianToggle.checked = state.showMedianOverlay;
+      el.txSort.value = 'impact';
 
       saveRecentLeague(bundle.league);
       updateUrlParam(bundle.league.leagueId);
+      updateApiModeIndicator();
       hideStatus();
       renderDashboard();
+
+      // Resolve player names asynchronously in the background if not yet cached
+      if (bundle.transactionAnalysis && !bundle.transactionAnalysis.playersResolved && bundle.transactionAnalysis.totalTransactions > 0) {
+        loadPlayersInBackground(bundle);
+      }
     } catch (err) {
       if (err && err.name === 'AbortError') {
         return;
       }
       let message = err && err.message ? err.message : 'Failed to load league from Sleeper API.';
       if (window.location.protocol === 'file:' && /failed to fetch|networkerror|cors/i.test(message)) {
-        message += ' If your browser blocked the direct API request from file://, launch the app with start-app.bat or start-app.ps1 to use the built-in local proxy.';
+        message += ' If your browser blocked the direct API request from file://, run locally with "npm run dev" (Cloudflare Wrangler) or ".\\start-app.ps1".';
       }
       showStatus('error', message);
     } finally {
@@ -250,10 +284,44 @@
     }
   }
 
+  function loadPlayersInBackground(targetBundle) {
+    if (state.playersAbortController) {
+      state.playersAbortController.abort();
+    }
+    const pController = new AbortController();
+    state.playersAbortController = pController;
+    state.playersLoading = true;
+    if (state.activeTab === 'transactions') {
+      renderTransactionsView(state.bundle);
+    }
+
+    const sport = (targetBundle.league && targetBundle.league.sport || 'nfl').toLowerCase();
+    window.SleeperAPI.loadPlayersDirectory(sport, pController.signal)
+      .then(function (playerMap) {
+        if (state.bundle !== targetBundle) return;
+        window.SleeperAPI.enrichBundleWithPlayers(targetBundle, playerMap);
+        state.playersLoading = false;
+        if (state.activeTab === 'transactions') {
+          renderTransactionsView(state.bundle);
+        }
+      })
+      .catch(function () {
+        if (state.bundle !== targetBundle) return;
+        state.playersLoading = false;
+        if (state.activeTab === 'transactions') {
+          renderTransactionsView(state.bundle);
+        }
+      });
+  }
+
   function loadDemoLeague() {
     if (state.abortController) {
       state.abortController.abort();
       state.abortController = null;
+    }
+    if (state.playersAbortController) {
+      state.playersAbortController.abort();
+      state.playersAbortController = null;
     }
     setLoading(false);
     hideStatus();
@@ -261,8 +329,14 @@
     state.isDemo = true;
     state.selectedWeek = 'all';
     state.selectedRosterId = 'all';
+    state.txTypeFilter = 'all';
+    state.txRosterFilter = 'all';
+    state.txSortBy = 'impact';
+    state.txLimit = TX_PAGE_SIZE;
+    state.playersLoading = false;
     state.showMedianOverlay = false;
     el.medianToggle.checked = false;
+    el.txSort.value = 'impact';
     el.input.value = '';
     renderDashboard();
   }
@@ -296,9 +370,13 @@
 
   function renderLeagueHeader(bundle) {
     const lg = bundle.league;
-    el.leagueAvatar.innerHTML = lg.avatarUrl
-      ? '<img src="' + escapeHtml(lg.avatarUrl) + '" alt="" onerror="this.remove(); this.parentNode.textContent=\'' + escapeHtml(getInitials(lg.name)) + '\';" />'
-      : escapeHtml(getInitials(lg.name));
+    const initials = getInitials(lg.name);
+    if (lg.avatarUrl && /^https?:\/\//i.test(lg.avatarUrl)) {
+      el.leagueAvatar.innerHTML =
+        '<img src="' + escapeHtml(lg.avatarUrl) + '" alt="" data-fallback-initials="' + escapeHtml(initials) + '" />';
+    } else {
+      el.leagueAvatar.textContent = initials;
+    }
 
     el.leagueName.textContent = lg.name;
     el.leagueStatusBadge.textContent = formatStatus(lg.status);
@@ -370,7 +448,7 @@
       return a.teamName.localeCompare(b.teamName);
     });
 
-    el.teamFilter.innerHTML =
+    const optionsHtml =
       '<option value="all">All Teams (' + bundle.teams.length + ')</option>' +
       sortedAlpha
         .map(function (t) {
@@ -381,7 +459,11 @@
         })
         .join('');
 
+    el.teamFilter.innerHTML = optionsHtml;
     el.teamFilter.value = String(state.selectedRosterId);
+
+    el.txTeamFilter.innerHTML = optionsHtml;
+    el.txTeamFilter.value = String(state.txRosterFilter);
   }
 
   function renderWeekPills(bundle) {
@@ -420,6 +502,7 @@
     el.panelTeams.classList.toggle('hidden', tabName !== 'teams');
     el.panelMatrix.classList.toggle('hidden', tabName !== 'matrix');
     el.panelMedian.classList.toggle('hidden', tabName !== 'median');
+    el.panelTransactions.classList.toggle('hidden', tabName !== 'transactions');
     el.matchupFilters.classList.toggle('hidden', tabName !== 'matchups');
     el.medianToggleWrap.classList.toggle('hidden', tabName !== 'matchups' && tabName !== 'matrix');
 
@@ -436,6 +519,8 @@
       renderMatrixView(state.bundle);
     } else if (state.activeTab === 'median') {
       renderMedianView(state.bundle);
+    } else if (state.activeTab === 'transactions') {
+      renderTransactionsView(state.bundle);
     }
   }
 
@@ -465,9 +550,9 @@
       '<div class="score-val">' + formatScore(entry.score) + '</div>' +
       (hasTags
         ? '<div class="score-tags-row">' +
-          (tagText ? '<span class="score-tag">' + escapeHtml(tagText) + '</span>' : '') +
-          medianBadge +
-          '</div>'
+        (tagText ? '<span class="score-tag">' + escapeHtml(tagText) + '</span>' : '') +
+        medianBadge +
+        '</div>'
         : '') +
       '</div>' +
       '</div>'
@@ -492,12 +577,12 @@
       const visibleMatchups = filterRosterId === null
         ? w.matchups
         : w.matchups.filter(function (m) {
-            return (
-              m.teamA.rosterId === filterRosterId ||
-              m.teamB.rosterId === filterRosterId ||
-              m.extraTeams.some(function (et) { return et.rosterId === filterRosterId; })
-            );
-          });
+          return (
+            m.teamA.rosterId === filterRosterId ||
+            m.teamB.rosterId === filterRosterId ||
+            m.extraTeams.some(function (et) { return et.rosterId === filterRosterId; })
+          );
+        });
 
       const visibleByes = filterRosterId === null
         ? w.byes
@@ -559,31 +644,31 @@
 
       const byesHtml = visibleByes.length > 0
         ? '<div class="byes-strip">' +
-          '<span>Bye / Unmatched:</span>' +
-          visibleByes
-            .map(function (b) {
-              const medBadge = state.showMedianOverlay && w.medianEligible && b.medianResult
-                ? ' ' + renderMedianBadgeHtml(b.medianResult)
-                : '';
-              return (
-                '<span class="bye-chip">' +
-                escapeHtml(b.teamName) + ': <strong>' + formatScore(b.score) + '</strong>' + medBadge +
-                '</span>'
-              );
-            })
-            .join('') +
-          '</div>'
+        '<span>Bye / Unmatched:</span>' +
+        visibleByes
+          .map(function (b) {
+            const medBadge = state.showMedianOverlay && w.medianEligible && b.medianResult
+              ? ' ' + renderMedianBadgeHtml(b.medianResult)
+              : '';
+            return (
+              '<span class="bye-chip">' +
+              escapeHtml(b.teamName) + ': <strong>' + formatScore(b.score) + '</strong>' + medBadge +
+              '</span>'
+            );
+          })
+          .join('') +
+        '</div>'
         : '';
 
       const weekStatsHtml = w.hasScores
         ? '<div class="week-stats">' +
-          (w.medianEligible && w.medianScore !== null
-            ? '<span>Median: <strong style="color: var(--accent);">' + formatScore(w.medianScore) + '</strong></span>'
+        (w.medianEligible && w.medianScore !== null
+            ? '<span>Median: <strong class="accent-text">' + formatScore(w.medianScore) + '</strong></span>'
             : '') +
-          '<span>Avg: <strong>' + formatScore(w.avgScore) + '</strong></span>' +
-          '<span>High: <strong>' + formatScore(w.highScore) + '</strong></span>' +
-          '<span>Low: <strong>' + formatScore(w.lowScore) + '</strong></span>' +
-          '</div>'
+        '<span>Avg: <strong>' + formatScore(w.avgScore) + '</strong></span>' +
+        '<span>High: <strong>' + formatScore(w.highScore) + '</strong></span>' +
+        '<span>Low: <strong>' + formatScore(w.lowScore) + '</strong></span>' +
+        '</div>'
         : '<div class="week-stats"><span>No scores recorded yet</span></div>';
 
       sectionsHtml.push(
@@ -796,8 +881,8 @@
     const playoffSwapsCount = ma.playoffSwaps.movedIn.length;
     const playoffSwapSub = ma.playoffTeams > 0
       ? (playoffSwapsCount > 0
-          ? 'In: ' + ma.playoffSwaps.movedIn.map(function (t) { return t.teamName; }).join(', ')
-          : 'Same top ' + ma.playoffTeams + ' teams make playoffs')
+        ? 'In: ' + ma.playoffSwaps.movedIn.map(function (t) { return t.teamName; }).join(', ')
+        : 'Same top ' + ma.playoffTeams + ' teams make playoffs')
       : ma.teamsMovedCount + ' of ' + ma.standings.length + ' teams change rank';
 
     const kpis = [
@@ -950,6 +1035,346 @@
       .join('');
   }
 
+  // Tab 5: Trades & Roster Moves Impact Analyzer
+  function renderPosBadge(position) {
+    if (!position) return '';
+    const cleanPos = String(position).toUpperCase().replace(/[^A-Z]/g, '');
+    const cls = 'pos-badge' + (cleanPos ? ' pos-' + cleanPos : '');
+    return '<span class="' + cls + '">' + escapeHtml(cleanPos) + '</span>';
+  }
+
+  function renderTxPlayerRow(player, isDrop) {
+    const signHtml = isDrop
+      ? '<span class="tx-action-sign tx-sign-drop" aria-label="Dropped">−</span>'
+      : '<span class="tx-action-sign tx-sign-add" aria-label="Added">+</span>';
+
+    const teamTag = player.team
+      ? '<span class="tx-player-team">' + escapeHtml(player.team) + '</span>'
+      : '';
+
+    let statsHtml = '';
+    if (isDrop) {
+      if (player.otherStartedPts > 0) {
+        statsHtml =
+          '<span class="tx-regret-note" title="Points this dropped player later scored in starting lineups for other teams">' +
+          'Scored ' + formatScore(player.otherStartedPts) + ' starter pts elsewhere (' + player.otherStarts + ' starts)' +
+          '</span>';
+      } else {
+        statsHtml = '<span>Dropped</span>';
+      }
+    } else {
+      const parts = [
+        '<strong>' + formatScore(player.startedPts) + ' pts</strong>',
+        '<span>' + player.starts + ' start' + (player.starts === 1 ? '' : 's') + '</span>'
+      ];
+      if (player.starts > 0) {
+        parts.push('<span>' + formatScore(player.ppgStarted) + ' ppg</span>');
+      }
+      if (player.playoffStartedPts > 0) {
+        parts.push('<span class="pill pill-playoff">' + formatScore(player.playoffStartedPts) + ' playoff pts</span>');
+      }
+      statsHtml = parts.join('');
+    }
+
+    return (
+      '<div class="tx-player-row' + (isDrop ? ' is-drop' : '') + '">' +
+      '<div class="tx-player-main">' +
+      signHtml +
+      renderPosBadge(player.position) +
+      '<span class="tx-player-name" title="' + escapeHtml(player.name) + '">' + escapeHtml(player.name) + teamTag + '</span>' +
+      '</div>' +
+      '<div class="tx-player-stats">' + statsHtml + '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderTradeCard(tx, rankNum) {
+    const edgeBadge = tx.winnerTeamName && tx.netSwing > 0
+      ? '<span class="pill pill-in" title="Difference in post-trade starting-lineup points between highest and lowest producing sides">Edge: ' +
+      escapeHtml(tx.winnerTeamName) + ' (+' + formatScore(tx.netSwing) + ' pts)</span>'
+      : (tx.totalPicks > 0
+        ? '<span class="pill pill-playoff">Includes ' + tx.totalPicks + ' Draft Pick' + (tx.totalPicks === 1 ? '' : 's') + '</span>'
+        : '<span class="pill pill-accent">Even Production</span>');
+
+    const sidesHtml = tx.sides.map(function (side) {
+      const isWinner = tx.winnerRosterId !== null && side.rosterId === tx.winnerRosterId;
+      const playersHtml = side.playersReceived.map(function (p) {
+        return renderTxPlayerRow(p, false);
+      }).join('');
+
+      const extras = [];
+      side.picksReceived.forEach(function (pk) {
+        extras.push('<span class="tx-asset-chip">' + escapeHtml(pk.label) + '</span>');
+      });
+      if (side.faabReceived > 0) {
+        extras.push('<span class="tx-asset-chip tx-faab-chip">+$' + side.faabReceived + ' FAAB</span>');
+      }
+
+      const emptyNote = playersHtml === '' && extras.length === 0
+        ? '<div class="team-secondary">No recorded assets</div>'
+        : '';
+
+      return (
+        '<div class="tx-trade-side' + (isWinner ? ' is-trade-winner' : '') + '">' +
+        '<div class="tx-side-header">' +
+        '<div class="team-cell">' +
+        renderAvatarHtml(side.avatarUrl, side.teamName, 'avatar') +
+        '<div class="team-names">' +
+        '<div class="team-primary">' + escapeHtml(side.teamName) + ' received</div>' +
+        '<div class="team-secondary">' + escapeHtml(side.managerName) + '</div>' +
+        '</div>' +
+        '</div>' +
+        '<div class="tx-side-pts">' +
+        '<div class="tx-side-pts-val">' + formatScore(side.startedPts) + ' pts</div>' +
+        '<div class="tx-side-pts-sub">' + side.starts + ' start' + (side.starts === 1 ? '' : 's') + '</div>' +
+        '</div>' +
+        '</div>' +
+        '<div class="tx-asset-list">' + playersHtml + emptyNote + '</div>' +
+        (extras.length > 0 ? '<div class="tx-extra-chips">' + extras.join('') + '</div>' : '') +
+        '</div>'
+      );
+    }).join('');
+
+    return (
+      '<article class="tx-card tx-card-trade">' +
+      '<div class="tx-card-head">' +
+      '<div class="tx-head-left">' +
+      '<span class="tx-rank-badge">#' + rankNum + '</span>' +
+      '<span class="pill pill-trade">Trade</span>' +
+      '<span class="tx-metric-chip">Week ' + tx.week + '</span>' +
+      edgeBadge +
+      '</div>' +
+      '<div class="tx-head-right">' +
+      '<span class="tx-metric-chip"><strong>' + formatScore(tx.totalStartedPts) + '</strong> total starter pts</span>' +
+      (tx.playoffStartedPts > 0
+        ? '<span class="pill pill-playoff">' + formatScore(tx.playoffStartedPts) + ' playoff pts</span>'
+        : '') +
+      '<span class="tx-impact-pill" title="Weighted impact score combining started points, playoff output, net swing, and picks">Impact ' + formatScore(tx.impactScore) + '</span>' +
+      '</div>' +
+      '</div>' +
+      '<div class="tx-trade-grid">' + sidesHtml + '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderRosterMoveCard(tx, rankNum) {
+    const isWaiver = tx.type === 'waiver';
+    const typeClass = isWaiver ? 'pill-waiver' : 'pill-fa';
+    const typeLabel = isWaiver
+      ? (tx.waiverBid > 0 ? 'Waiver · $' + tx.waiverBid + ' FAAB' : 'Waiver Claim')
+      : (tx.type === 'commissioner' ? 'Commissioner' : 'Free Agent');
+
+    const addedHtml = tx.playersAdded.map(function (p) { return renderTxPlayerRow(p, false); }).join('');
+    const droppedHtml = tx.playersDropped.map(function (p) { return renderTxPlayerRow(p, true); }).join('');
+
+    const effChip = tx.faabEfficiency !== null && tx.totalStartedPts > 0
+      ? '<span class="tx-metric-chip">' + formatScore(tx.faabEfficiency) + ' pts/$1</span>'
+      : '';
+
+    return (
+      '<article class="tx-card">' +
+      '<div class="tx-card-head">' +
+      '<div class="tx-head-left">' +
+      '<span class="tx-rank-badge">#' + rankNum + '</span>' +
+      '<span class="pill ' + typeClass + '">' + escapeHtml(typeLabel) + '</span>' +
+      '<span class="tx-metric-chip">Week ' + tx.week + '</span>' +
+      '<div class="team-cell">' +
+      renderAvatarHtml(tx.team.avatarUrl, tx.team.teamName, 'avatar') +
+      '<div class="team-names">' +
+      '<div class="team-primary">' + escapeHtml(tx.team.teamName) + '</div>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="tx-head-right">' +
+      effChip +
+      '<span class="tx-metric-chip"><strong>' + formatScore(tx.totalStartedPts) + '</strong> starter pts</span>' +
+      '<span class="tx-impact-pill" title="Weighted impact score combining post-move started points, playoff bonus, and dropped player impact">Impact ' + formatScore(tx.impactScore) + '</span>' +
+      '</div>' +
+      '</div>' +
+      '<div class="tx-move-body">' +
+      addedHtml +
+      droppedHtml +
+      '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderTransactionsView(bundle) {
+    const ta = bundle.transactionAnalysis;
+    if (!ta || ta.totalTransactions === 0) {
+      el.txBanner.innerHTML =
+        '<div>' +
+        '<div class="median-banner-title">Trades &amp; Roster Moves Impact Analyzer</div>' +
+        '<p class="median-banner-desc">No completed trades, waiver claims, or free agent moves were found for this league yet.</p>' +
+        '</div>';
+      el.txKpiGrid.innerHTML = '';
+      el.txCountLabel.textContent = '';
+      el.txList.innerHTML = '<div class="empty-panel">No completed transactions recorded for this league.</div>';
+      el.txPagination.classList.add('hidden');
+      el.txManagersTbody.innerHTML = '<tr><td colspan="9">No transaction data available.</td></tr>';
+      return;
+    }
+
+    // Update type pill active state & counts
+    const typeCounts = {
+      all: ta.totalTransactions,
+      trade: ta.tradesCount,
+      waiver: ta.waiversCount,
+      free_agent: ta.freeAgentsCount
+    };
+    const typeLabels = {
+      all: 'All Moves',
+      trade: 'Trades',
+      waiver: 'Waivers',
+      free_agent: 'Free Agents'
+    };
+    el.txTypePills.innerHTML = ['all', 'trade', 'waiver', 'free_agent'].map(function (key) {
+      const active = state.txTypeFilter === key ? ' active' : '';
+      return (
+        '<button type="button" class="week-pill' + active + '" data-tx-type="' + key + '">' +
+        escapeHtml(typeLabels[key] + ' (' + typeCounts[key] + ')') +
+        '</button>'
+      );
+    }).join('');
+
+    const playerStatusBadge = state.playersLoading
+      ? '<span class="pill pill-warn">Loading Player Names...</span>'
+      : (ta.playersResolved ? '<span class="pill pill-accent">Player Names Resolved</span>' : '');
+
+    el.txBanner.innerHTML =
+      '<div>' +
+      '<div class="median-banner-title">Trades &amp; Roster Moves Impact Analyzer ' + playerStatusBadge + '</div>' +
+      '<p class="median-banner-desc">' +
+      'Ranks every completed trade, waiver claim, and free agent pickup by actual post-move starting-lineup fantasy points scored while rostered, with extra weight for playoff starts, trade point swings, and dropped players who broke out elsewhere.' +
+      '</p>' +
+      '</div>';
+
+    // Highlight KPI Cards
+    const h = ta.highlights;
+    const bestTradeVal = h.mostImpactfulTrade
+      ? formatScore(h.mostImpactfulTrade.totalStartedPts) + ' pts'
+      : 'No Trades';
+    const bestTradeSub = h.mostImpactfulTrade
+      ? ('Wk ' + h.mostImpactfulTrade.week + ': ' +
+        h.mostImpactfulTrade.sides.map(function (s) { return s.teamName; }).join(' ↔ ') +
+        (h.mostImpactfulTrade.netSwing > 0 ? ' (Edge +' + formatScore(h.mostImpactfulTrade.netSwing) + ')' : ''))
+      : 'No completed trades this season';
+
+    const topPickupPlayer = h.bestPickup && h.bestPickup.playersAdded[0];
+    const bestPickupVal = topPickupPlayer ? topPickupPlayer.name : '—';
+    const bestPickupSub = h.bestPickup && topPickupPlayer
+      ? (h.bestPickup.team.teamName + ' · Wk ' + h.bestPickup.week + ' · ' + formatScore(topPickupPlayer.startedPts) + ' pts (' + topPickupPlayer.starts + ' starts)')
+      : 'No waiver or free agent pickups yet';
+
+    const topMgrVal = h.topManager ? h.topManager.teamName : '—';
+    const topMgrSub = h.topManager
+      ? ('+' + formatScore(h.topManager.totalAddedStartedPts) + ' starter pts from ' + h.topManager.totalMoves + ' moves')
+      : 'No lineup points added yet';
+
+    const activitySub = ta.tradesCount + ' Trades · ' + ta.waiversCount + ' Waivers · ' + ta.freeAgentsCount + ' FA' +
+      (ta.hasFaab ? (' · $' + ta.totalFaabSpent + ' FAAB') : '');
+
+    const kpis = [
+      { label: 'Most Impactful Trade', value: bestTradeVal, sub: bestTradeSub },
+      { label: 'Best Waiver / FA Pickup', value: bestPickupVal, sub: bestPickupSub },
+      { label: 'Top Transaction Manager', value: topMgrVal, sub: topMgrSub },
+      { label: 'Completed Moves', value: String(ta.totalTransactions), sub: activitySub }
+    ];
+
+    el.txKpiGrid.innerHTML = kpis.map(function (c) {
+      return (
+        '<div class="kpi-card">' +
+        '<div class="kpi-label">' + escapeHtml(c.label) + '</div>' +
+        '<div class="kpi-value">' + escapeHtml(c.value) + '</div>' +
+        '<div class="kpi-sub" title="' + escapeHtml(c.sub) + '">' + escapeHtml(c.sub) + '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    // Filter and sort transactions
+    const filterRosterId = state.txRosterFilter === 'all' ? null : Number(state.txRosterFilter);
+    let filtered = ta.transactions.filter(function (tx) {
+      if (state.txTypeFilter !== 'all' && tx.type !== state.txTypeFilter) return false;
+      if (filterRosterId !== null && tx.rosterIds.indexOf(filterRosterId) === -1) return false;
+      return true;
+    });
+
+    filtered = filtered.slice().sort(function (a, b) {
+      if (state.txSortBy === 'points') {
+        if (b.totalStartedPts !== a.totalStartedPts) return b.totalStartedPts - a.totalStartedPts;
+      } else if (state.txSortBy === 'swing') {
+        if (b.netSwing !== a.netSwing) return b.netSwing - a.netSwing;
+      } else if (state.txSortBy === 'playoffs') {
+        if (b.playoffStartedPts !== a.playoffStartedPts) return b.playoffStartedPts - a.playoffStartedPts;
+      } else if (state.txSortBy === 'recent') {
+        if (b.week !== a.week) return b.week - a.week;
+        if (b.created !== a.created) return b.created - a.created;
+      }
+      if (b.impactScore !== a.impactScore) return b.impactScore - a.impactScore;
+      return b.totalStartedPts - a.totalStartedPts;
+    });
+
+    const visible = filtered.slice(0, state.txLimit);
+    el.txCountLabel.textContent = filtered.length === 0
+      ? '0 matching transactions'
+      : 'Showing ' + visible.length + ' of ' + filtered.length + ' transaction' + (filtered.length === 1 ? '' : 's');
+
+    if (visible.length === 0) {
+      el.txList.innerHTML = '<div class="empty-panel">No transactions match the selected type and team filters.</div>';
+      el.txPagination.classList.add('hidden');
+    } else {
+      el.txList.innerHTML = visible.map(function (tx, idx) {
+        return tx.type === 'trade' ? renderTradeCard(tx, idx + 1) : renderRosterMoveCard(tx, idx + 1);
+      }).join('');
+
+      const remaining = filtered.length - visible.length;
+      if (remaining > 0) {
+        el.txPagination.classList.remove('hidden');
+        el.txLoadMoreBtn.textContent = 'Show ' + Math.min(TX_PAGE_SIZE, remaining) + ' More';
+        el.txShowAllBtn.textContent = 'Show All (' + filtered.length + ')';
+      } else {
+        el.txPagination.classList.add('hidden');
+      }
+    }
+
+    // Manager Transaction Leaderboard
+    el.txManagersTbody.innerHTML = ta.managerLeaderboard.map(function (m, idx) {
+      const movesBreakdown = m.tradesCount + ' / ' + m.waiverCount + ' / ' + m.freeAgentCount;
+      const faabStr = ta.hasFaab ? ('$' + m.faabSpent) : '—';
+      let tradeNetHtml = '—';
+      if (m.tradesCount > 0) {
+        const netCls = m.tradeNetPts > 0 ? 'net-pos' : (m.tradeNetPts < 0 ? 'net-neg' : '');
+        const sign = m.tradeNetPts > 0 ? '+' : '';
+        tradeNetHtml = '<span class="' + netCls + '">' + sign + formatScore(m.tradeNetPts) + '</span>';
+      }
+      const bestPickupText = m.bestPickup
+        ? m.bestPickup.name + ' (' + formatScore(m.bestPickup.startedPts) + ' pts)'
+        : '—';
+
+      return (
+        '<tr>' +
+        '<td class="col-rank">' + (idx + 1) + '</td>' +
+        '<td>' +
+        '<button type="button" class="team-link-btn" data-tx-filter-roster="' + m.rosterId + '" title="Filter transactions for ' + escapeHtml(m.teamName) + '">' +
+        renderAvatarHtml(m.avatarUrl, m.teamName, 'avatar') +
+        '<div class="team-names">' +
+        '<div class="team-primary">' + escapeHtml(m.teamName) + '</div>' +
+        '<div class="team-secondary">' + escapeHtml(m.managerName) + '</div>' +
+        '</div>' +
+        '</button>' +
+        '</td>' +
+        '<td class="num">' + escapeHtml(movesBreakdown) + '</td>' +
+        '<td class="num">' + escapeHtml(faabStr) + '</td>' +
+        '<td class="num">' + tradeNetHtml + '</td>' +
+        '<td class="num">' + formatScore(m.waiverFaStartedPts) + '</td>' +
+        '<td class="num"><strong>' + formatScore(m.totalAddedStartedPts) + '</strong></td>' +
+        '<td class="num">' + (m.playoffPtsFromMoves > 0 ? formatScore(m.playoffPtsFromMoves) : '—') + '</td>' +
+        '<td>' + escapeHtml(bestPickupText) + '</td>' +
+        '</tr>'
+      );
+    }).join('');
+  }
+
   // Export Helpers
   function csvCell(val) {
     const str = String(val == null ? '' : val);
@@ -1063,6 +1488,7 @@
       league: state.bundle.league,
       summary: state.bundle.summary,
       medianAnalysis: state.bundle.medianAnalysis,
+      transactionAnalysis: state.bundle.transactionAnalysis,
       teams: state.bundle.teams,
       weeks: state.bundle.weeks
     };
@@ -1138,19 +1564,86 @@
 
     el.teamsTbody.addEventListener('click', handleTeamFilterClick);
     el.medianStandingsTbody.addEventListener('click', handleTeamFilterClick);
+
+    // Transactions tab controls
+    el.txTypePills.addEventListener('click', function (evt) {
+      const pill = evt.target.closest('[data-tx-type]');
+      if (!pill) return;
+      state.txTypeFilter = pill.getAttribute('data-tx-type');
+      state.txLimit = TX_PAGE_SIZE;
+      renderTransactionsView(state.bundle);
+    });
+
+    el.txTeamFilter.addEventListener('change', function () {
+      state.txRosterFilter = el.txTeamFilter.value;
+      state.txLimit = TX_PAGE_SIZE;
+      renderTransactionsView(state.bundle);
+    });
+
+    el.txSort.addEventListener('change', function () {
+      state.txSortBy = el.txSort.value;
+      state.txLimit = TX_PAGE_SIZE;
+      renderTransactionsView(state.bundle);
+    });
+
+    el.txLoadMoreBtn.addEventListener('click', function () {
+      state.txLimit += TX_PAGE_SIZE;
+      renderTransactionsView(state.bundle);
+    });
+
+    el.txShowAllBtn.addEventListener('click', function () {
+      state.txLimit = Infinity;
+      renderTransactionsView(state.bundle);
+    });
+
+    el.txManagersTbody.addEventListener('click', function (evt) {
+      const btn = evt.target.closest('[data-tx-filter-roster]');
+      if (!btn) return;
+      state.txRosterFilter = btn.getAttribute('data-tx-filter-roster');
+      state.txLimit = TX_PAGE_SIZE;
+      el.txTeamFilter.value = state.txRosterFilter;
+      renderTransactionsView(state.bundle);
+      el.panelTransactions.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    // Gracefully fall back to team initials if an avatar image fails to load (no inline JS handlers)
+    document.addEventListener('error', function (evt) {
+      const target = evt.target;
+      if (!target || target.tagName !== 'IMG') return;
+      const fallback = target.getAttribute('data-fallback-initials');
+      if (fallback === null) return;
+      const parent = target.parentNode;
+      target.remove();
+      if (parent) {
+        parent.textContent = fallback;
+      }
+    }, true);
+  }
+
+  function updateApiModeIndicator() {
+    const mode = window.SleeperAPI && typeof window.SleeperAPI.getApiMode === 'function'
+      ? window.SleeperAPI.getApiMode()
+      : null;
+
+    if (mode === 'edge') {
+      el.apiModeIndicator.textContent = 'Cloudflare Pages Edge API (/api -> Sleeper)';
+      return;
+    }
+    if (mode === 'direct') {
+      el.apiModeIndicator.textContent = 'Direct API mode (api.sleeper.app/v1)';
+      return;
+    }
+
+    const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+    el.apiModeIndicator.textContent = isHttp
+      ? 'Cloudflare Pages Edge API (/api -> Sleeper)'
+      : 'Direct API mode (api.sleeper.app/v1)';
   }
 
   function init() {
     bindEvents();
     renderRecentLeagues();
-
-    const isLocalHttp =
-      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
-      /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
-
-    el.apiModeIndicator.textContent = isLocalHttp
-      ? 'Local server mode (/api -> api.sleeper.app/v1)'
-      : 'Direct API mode (api.sleeper.app/v1)';
+    updateApiModeIndicator();
 
     // Support direct ?league=<id> deep-link
     try {

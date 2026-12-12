@@ -4,8 +4,8 @@
   and simulated standings with Sleeper's Extra Game vs. League Median option enabled.
 .EXAMPLE
   .\sleeper-cli.ps1
-  .\sleeper-cli.ps1 -LeagueId 112233445566778899
-  .\sleeper-cli.ps1 -LeagueId 112233445566778899 -ExportCsv matchups.csv
+  .\sleeper-cli.ps1 -LeagueId 123456789012345678
+  .\sleeper-cli.ps1 -LeagueId 123456789012345678 -ExportCsv matchups.csv
 #>
 [CmdletBinding()]
 param(
@@ -94,14 +94,25 @@ try {
 Write-Host ""
 Write-Host "Fetching league $cleanLeagueId from Sleeper API..." -ForegroundColor Yellow
 
-$league = Invoke-SleeperGet -Path "/league/$cleanLeagueId"
+try {
+  $league = Invoke-SleeperGet -Path "/league/$cleanLeagueId"
+} catch {
+  Write-Host "Error: Unable to reach the Sleeper API ($($_.Exception.Message))." -ForegroundColor Red
+  exit 1
+}
+
 if ($null -eq $league -or -not $league.league_id) {
   Write-Host "Error: League '$cleanLeagueId' was not found on Sleeper." -ForegroundColor Red
   exit 1
 }
 
-$users = @(Invoke-SleeperGet -Path "/league/$cleanLeagueId/users")
-$rosters = @(Invoke-SleeperGet -Path "/league/$cleanLeagueId/rosters")
+try {
+  $users = @(Invoke-SleeperGet -Path "/league/$cleanLeagueId/users")
+  $rosters = @(Invoke-SleeperGet -Path "/league/$cleanLeagueId/rosters")
+} catch {
+  Write-Host "Error: Failed to load league users or rosters ($($_.Exception.Message))." -ForegroundColor Red
+  exit 1
+}
 
 $sport = if ($league.sport) { ([string]$league.sport).ToLowerInvariant() } else { 'nfl' }
 $sportState = $null

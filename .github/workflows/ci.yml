@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Syntax-check frontend & Cloudflare Pages Functions JS
+        shell: pwsh
+        run: |
+          node --check public/api.js
+          node --check public/app.js
+          node --check functions/health.js
+          node --check "functions/api/[[path]].js"
+
+      - name: Run test suite
+        shell: powershell
+        run: .\tests\test-app.ps1

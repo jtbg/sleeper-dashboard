@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-  Zero-dependency local HTTP server & Sleeper API proxy for Sleeper Matchup Explorer.
-  Uses user-mode .NET TcpListener so it requires no admin rights, URL ACLs, or external runtimes.
+  Zero-dependency Windows local preview server for the Cloudflare Pages app (./public + /api/* proxy).
+  Mirrors functions/api/[[path]].js and functions/health.js when Wrangler / Node.js is not installed locally.
 .EXAMPLE
   .\start-app.ps1
-  .\start-app.ps1 -Port 9000 -NoBrowser
+  .\start-app.ps1 -Port 8788 -NoBrowser
 #>
 [CmdletBinding()]
 param(
-  [int]$Port = 8787,
+  [int]$Port = 8788,
   [switch]$NoBrowser
 )
 
@@ -22,7 +22,7 @@ try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
-$rootDir = [System.IO.Path]::GetFullPath($PSScriptRoot)
+$publicDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'public'))
 $baseUrl = "http://127.0.0.1:$Port/"
 
 $mimeTypes = @{
@@ -34,6 +34,12 @@ $mimeTypes = @{
   '.png'  = 'image/png'
   '.ico'  = 'image/x-icon'
 }
+
+# Explicit allowlist of public web assets (prevents serving .git, scripts, or tests)
+$allowedStaticFiles = [System.Collections.Generic.HashSet[string]]::new(
+  [string[]]@('index.html', 'styles.css', 'api.js', 'app.js'),
+  [System.StringComparer]::OrdinalIgnoreCase
+)
 
 $reasonPhrases = @{
   200 = 'OK'
@@ -116,13 +122,13 @@ function Handle-Client {
     $qIndex = $rawTarget.IndexOf('?')
     $rawPath = if ($qIndex -ge 0) { $rawTarget.Substring(0, $qIndex) } else { $rawTarget }
 
-    # Health check endpoint
+    # Health check endpoint (mirrors functions/health.js)
     if ($rawPath -eq '/health') {
-      Send-JsonResponse -Stream $stream -StatusCode 200 -JsonText '{"status":"ok","service":"sleeper-matchup-explorer"}'
+      Send-JsonResponse -Stream $stream -StatusCode 200 -JsonText '{"status":"ok","service":"sleeper-dashboard","runtime":"local-powershell"}'
       return
     }
 
-    # Proxy /api/* to https://api.sleeper.app/v1/*
+    # Proxy /api/* to https://api.sleeper.app/v1/* (mirrors functions/api/[[path]].js)
     if ($rawPath.StartsWith('/api/')) {
       if ($method -ne 'GET') {
         Send-JsonResponse -Stream $stream -StatusCode 405 -JsonText '{"error":"Only GET requests are supported."}'
@@ -130,8 +136,12 @@ function Handle-Client {
       }
 
       $sleeperPath = $rawPath.Substring(4) # keeps leading slash, e.g. /league/123
-      if ($sleeperPath -notmatch '^/(league|state|user)/[A-Za-z0-9_/\-]+$') {
+      if ($sleeperPath -notmatch '^/(league|state|user|players)/[A-Za-z0-9_/\-]+$') {
         Send-JsonResponse -Stream $stream -StatusCode 400 -JsonText '{"error":"Unsupported Sleeper API path."}'
+        return
+      }
+      if ($sleeperPath.StartsWith('/players/') -and $sleeperPath -notmatch '^/players/[A-Za-z0-9_\-]+$') {
+        Send-JsonResponse -Stream $stream -StatusCode 400 -JsonText '{"error":"Unsupported players path. Expected /api/players/<sport>."}'
         return
       }
 
@@ -140,8 +150,8 @@ function Handle-Client {
         $webReq = [System.Net.HttpWebRequest]::Create($upstreamUrl)
         $webReq.Method = 'GET'
         $webReq.Accept = 'application/json'
-        $webReq.UserAgent = 'SleeperMatchupExplorer/1.0'
-        $webReq.Timeout = 15000
+        $webReq.UserAgent = 'SleeperDashboard-LocalPreview/1.0'
+        $webReq.Timeout = if ($sleeperPath.StartsWith('/players/')) { 30000 } else { 15000 }
 
         $webResp = $webReq.GetResponse()
         try {
@@ -166,8 +176,8 @@ function Handle-Client {
           }
           Send-JsonResponse -Stream $stream -StatusCode $status -JsonText $errBody
         } else {
-          $safeMsg = ($_.Exception.Message -replace '\\', '\\\\') -replace '"', '\"'
-          Send-JsonResponse -Stream $stream -StatusCode 502 -JsonText "{`"error`":`"Unable to reach api.sleeper.app: $safeMsg`"}"
+          $errJson = @{ error = "Unable to reach api.sleeper.app: $($_.Exception.Message)" } | ConvertTo-Json -Compress
+          Send-JsonResponse -Stream $stream -StatusCode 502 -JsonText $errJson
         }
       }
       return
@@ -178,14 +188,22 @@ function Handle-Client {
       return
     }
 
-    # Static file serving (strictly scoped to $rootDir)
+    # Static file serving (strictly scoped to allowlisted public web assets in ./public)
     $relativePath = if ($rawPath -eq '/' -or [string]::IsNullOrEmpty($rawPath)) { 'index.html' } else { $rawPath.TrimStart('/') }
     $relativePath = [System.Uri]::UnescapeDataString($relativePath).Replace('/', [System.IO.Path]::DirectorySeparatorChar)
-    $fullPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($rootDir, $relativePath))
+    $fullPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($publicDir, $relativePath))
 
-    $rootPrefix = if ($rootDir.EndsWith([System.IO.Path]::DirectorySeparatorChar)) { $rootDir } else { $rootDir + [System.IO.Path]::DirectorySeparatorChar }
-    if (-not $fullPath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $publicPrefix = if ($publicDir.EndsWith([System.IO.Path]::DirectorySeparatorChar)) { $publicDir } else { $publicDir + [System.IO.Path]::DirectorySeparatorChar }
+    if (-not $fullPath.StartsWith($publicPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
       Send-JsonResponse -Stream $stream -StatusCode 403 -JsonText '{"error":"Forbidden"}'
+      return
+    }
+
+    if (-not $allowedStaticFiles.Contains($relativePath)) {
+      $statusCode = if ($relativePath.StartsWith('.')) { 403 } else { 404 }
+      $msg = if ($statusCode -eq 403) { '403 Forbidden' } else { '404 Not Found' }
+      $respBytes = [System.Text.Encoding]::UTF8.GetBytes($msg)
+      Send-HttpResponse -Stream $stream -StatusCode $statusCode -ContentType 'text/plain; charset=utf-8' -BodyBytes $respBytes
       return
     }
 

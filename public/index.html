@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Explore any Sleeper fantasy league's teams, standings, weekly matchup scores, and Extra Game vs. League Median simulation." />
   <title>Sleeper League Matchup Explorer</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2300e5a8'/%3E%3Cstop offset='100%25' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='Segoe UI,Arial,sans-serif' font-size='38' font-weight='800' fill='%2307131f'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -174,6 +176,15 @@
             >
               vs. League Median
             </button>
+            <button
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="transactions"
+              id="tab-transactions"
+            >
+              Trades &amp; Moves
+            </button>
           </div>
 
           <div class="filter-controls" id="toolbar-controls">
@@ -275,6 +286,75 @@
             <span class="section-hint">Regular-season weeks only &bull; Above median = +1 Win, Below = +1 Loss</span>
           </div>
           <div id="median-weeks-container" class="median-weeks-grid"></div>
+        </div>
+
+        <!-- Tab 5: Trades & Roster Moves Impact Analyzer -->
+        <div id="panel-transactions" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-transactions">
+          <div id="tx-banner" class="median-banner"></div>
+          <div id="tx-kpi-grid" class="kpi-grid median-kpi-grid"></div>
+
+          <div class="tx-controls-bar">
+            <div id="tx-type-pills" class="week-pills tx-type-pills" role="group" aria-label="Filter transaction type">
+              <button type="button" class="week-pill active" data-tx-type="all">All Moves</button>
+              <button type="button" class="week-pill" data-tx-type="trade">Trades</button>
+              <button type="button" class="week-pill" data-tx-type="waiver">Waivers</button>
+              <button type="button" class="week-pill" data-tx-type="free_agent">Free Agents</button>
+            </div>
+
+            <div class="tx-selects">
+              <label class="filter-label" for="tx-team-filter">
+                <span>Team</span>
+                <select id="tx-team-filter">
+                  <option value="all">All Teams</option>
+                </select>
+              </label>
+              <label class="filter-label" for="tx-sort">
+                <span>Sort</span>
+                <select id="tx-sort">
+                  <option value="impact">Most Impactful</option>
+                  <option value="points">Most Started Points</option>
+                  <option value="swing">Biggest Trade Swing</option>
+                  <option value="playoffs">Playoff Impact</option>
+                  <option value="recent">Most Recent</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="section-heading-row">
+            <h3>Most Impactful Trades &amp; Roster Moves</h3>
+            <span id="tx-count-label" class="section-hint"></span>
+          </div>
+          <div id="tx-list" class="tx-list"></div>
+          <div id="tx-pagination" class="tx-pagination hidden">
+            <button id="tx-load-more-btn" type="button" class="btn btn-secondary">Show More</button>
+            <button id="tx-show-all-btn" type="button" class="btn btn-ghost">Show All</button>
+          </div>
+
+          <div class="section-heading-row median-weeks-heading">
+            <h3>Manager Transaction Leaderboard</h3>
+            <span class="section-hint">Ranked by total starting-lineup points added via trades, waivers &amp; free agency</span>
+          </div>
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="data-table" id="tx-managers-table">
+                <thead>
+                  <tr>
+                    <th class="col-rank">#</th>
+                    <th>Team &amp; Manager</th>
+                    <th class="num" title="Trades / Waivers / Free Agents">Moves (T/W/FA)</th>
+                    <th class="num">FAAB Spent</th>
+                    <th class="num" title="Started points received minus started points traded away">Trade Net</th>
+                    <th class="num">Waiver/FA Pts</th>
+                    <th class="num">Total Added Pts</th>
+                    <th class="num">Playoff Pts</th>
+                    <th>Best Pickup</th>
+                  </tr>
+                </thead>
+                <tbody id="tx-managers-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
     </main>

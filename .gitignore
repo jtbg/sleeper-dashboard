@@ -1,0 +1,22 @@
+# Cloudflare Wrangler & Node.js
+.wrangler/
+.dev.vars
+node_modules/
+npm-debug.log*
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Exported matchup reports & scratch output
+sleeper-matchups-*.csv
+sleeper-matchups-*.json
+*.log
+scratch_*

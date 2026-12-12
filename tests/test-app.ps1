@@ -2,6 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$publicDir = Join-Path $root 'public'
 $failures = @()
 
 function Assert-True {
@@ -26,22 +27,60 @@ foreach ($psFile in @('start-app.ps1', 'sleeper-cli.ps1')) {
   }
 }
 
-# 2. Verify required files exist
-foreach ($file in @('index.html', 'styles.css', 'api.js', 'app.js', 'start-app.ps1', 'start-app.bat', 'sleeper-cli.ps1', 'README.md')) {
-  Assert-True (Test-Path (Join-Path $root $file)) "File exists: $file"
+# 2. Verify required Cloudflare Pages & repository files exist
+$requiredFiles = @(
+  'public\index.html',
+  'public\styles.css',
+  'public\api.js',
+  'public\app.js',
+  'public\_headers',
+  'functions\health.js',
+  'functions\api\[[path]].js',
+  'wrangler.toml',
+  'package.json',
+  'start-app.ps1',
+  'start-app.bat',
+  'sleeper-cli.ps1',
+  'README.md',
+  'LICENSE',
+  '.gitignore',
+  '.gitattributes',
+  '.github\workflows\ci.yml'
+)
+foreach ($file in $requiredFiles) {
+  Assert-True (Test-Path -LiteralPath (Join-Path $root $file)) "File exists: $file"
 }
 
-# 2b. Verify all DOM element IDs referenced in app.js exist in index.html
-$htmlRaw = Get-Content (Join-Path $root 'index.html') -Raw
-$appRaw = Get-Content (Join-Path $root 'app.js') -Raw
+# 2a. Verify wrangler.toml & package.json Cloudflare Pages config
+$wranglerRaw = Get-Content -LiteralPath (Join-Path $root 'wrangler.toml') -Raw
+Assert-True ($wranglerRaw -match 'pages_build_output_dir\s*=\s*"\./public"') "wrangler.toml sets pages_build_output_dir to ./public"
+
+$pkg = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
+Assert-True ($pkg.scripts.dev -match 'wrangler pages dev \./public') "package.json dev script runs wrangler pages dev ./public"
+Assert-True ($pkg.scripts.deploy -match 'wrangler pages deploy \./public') "package.json deploy script runs wrangler pages deploy ./public"
+
+$fnApiRaw = Get-Content -LiteralPath (Join-Path $root 'functions\api\[[path]].js') -Raw
+Assert-True ($fnApiRaw -match 'export async function onRequestGet') "functions/api/[[path]].js exports onRequestGet"
+Assert-True ($fnApiRaw -match 'export async function onRequestOptions') "functions/api/[[path]].js exports onRequestOptions"
+Assert-True ($fnApiRaw -match 'caches\.default') "functions/api/[[path]].js uses Cloudflare Cache API"
+
+# 2b. Security hygiene: no inline onerror= or style= attributes in public frontend files
+$htmlRaw = Get-Content -LiteralPath (Join-Path $publicDir 'index.html') -Raw
+$appRaw = Get-Content -LiteralPath (Join-Path $publicDir 'app.js') -Raw
+Assert-True ($appRaw -notmatch 'onerror=') "No inline onerror= handlers in public/app.js"
+Assert-True ($htmlRaw -notmatch 'onerror=') "No inline onerror= handlers in public/index.html"
+Assert-True ($appRaw -notmatch 'style="') "No inline style attributes in public/app.js"
+Assert-True ($htmlRaw -notmatch 'style="') "No inline style attributes in public/index.html"
+
+# 2c. Verify all DOM element IDs referenced in public/app.js exist in public/index.html
 $domIds = [regex]::Matches($appRaw, "getElementById\('([^']+)'\)") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 $missingDomIds = @($domIds | Where-Object { $htmlRaw -notmatch ("id=`"" + [regex]::Escape($_) + "`"") })
-Assert-True ($missingDomIds.Count -eq 0) "All $($domIds.Count) DOM IDs in app.js exist in index.html"
+Assert-True ($missingDomIds.Count -eq 0) "All $($domIds.Count) DOM IDs in public/app.js exist in public/index.html"
 if ($missingDomIds.Count -gt 0) {
   Write-Host "  Missing IDs: $($missingDomIds -join ', ')" -ForegroundColor Red
 }
 
-# 2c. Verify League Median calculation helpers match Sleeper rules (even/odd/half-cent edge case)
+# 2d. Verify League Median calculation helpers match Sleeper rules (even/odd/half-cent edge case)
 $cliAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'sleeper-cli.ps1'), [ref]$null, [ref]$null)
 $funcDefs = $cliAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Get-LeagueMedian', 'Compare-ToMedian') }, $true)
 foreach ($fn in $funcDefs) { Invoke-Expression $fn.Extent.Text }
@@ -61,8 +100,8 @@ $cliExit = $LASTEXITCODE
 Assert-True ($cliExit -ne 0) "CLI exits non-zero on invalid League ID"
 Assert-True (($cliOut -join "`n") -match 'numeric') "CLI prints clear validation error for invalid League ID"
 
-# 4. Spin up local HTTP server and probe endpoints
-$port = 18787
+# 4. Spin up local preview server (serving ./public + /api/*) and probe endpoints
+$port = 18788
 $serverProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
   '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'start-app.ps1'), '-Port', "$port", '-NoBrowser'
 ) -PassThru -WindowStyle Hidden
@@ -82,18 +121,18 @@ try {
     }
   }
 
-  Assert-True $ready "Local server started and responded to /health"
+  Assert-True $ready "Local preview server started and responded to /health"
 
   if ($ready) {
     $indexResp = Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 5
     Assert-True ($indexResp.StatusCode -eq 200) "GET / returns 200"
-    Assert-True ($indexResp.Content -match 'Sleeper Matchup Explorer') "GET / serves index.html"
+    Assert-True ($indexResp.Content -match 'Sleeper Matchup Explorer') "GET / serves public/index.html"
 
     $apiJsResp = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api.js" -UseBasicParsing -TimeoutSec 5
-    Assert-True ($apiJsResp.StatusCode -eq 200 -and $apiJsResp.Content -match 'SleeperAPI') "GET /api.js returns 200"
+    Assert-True ($apiJsResp.StatusCode -eq 200 -and $apiJsResp.Content -match 'analyzeTransactions') "GET /api.js returns 200"
 
     $appJsResp = Invoke-WebRequest -Uri "http://127.0.0.1:$port/app.js" -UseBasicParsing -TimeoutSec 5
-    Assert-True ($appJsResp.StatusCode -eq 200 -and $appJsResp.Content -match 'loadLeagueById') "GET /app.js returns 200"
+    Assert-True ($appJsResp.StatusCode -eq 200 -and $appJsResp.Content -match 'renderTransactionsView') "GET /app.js returns 200"
 
     $cssResp = Invoke-WebRequest -Uri "http://127.0.0.1:$port/styles.css" -UseBasicParsing -TimeoutSec 5
     Assert-True ($cssResp.StatusCode -eq 200 -and $cssResp.Content -match '--accent') "GET /styles.css returns 200"
@@ -109,6 +148,17 @@ try {
     }
     Assert-True ($badProxyStatus -eq 400) "GET /api/notallowed/123 rejected with 400"
 
+    # Deep players path must be rejected (only /api/players/<sport> allowed)
+    $badPlayersStatus = 0
+    try {
+      Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/players/nfl/extra" -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch [System.Net.WebException] {
+      if ($_.Exception.Response) {
+        $badPlayersStatus = [int]$_.Exception.Response.StatusCode
+      }
+    }
+    Assert-True ($badPlayersStatus -eq 400) "GET /api/players/nfl/extra rejected with 400"
+
     # Path traversal check (should reject with 403)
     $traversalStatus = 0
     try {
@@ -119,6 +169,49 @@ try {
       }
     }
     Assert-True ($traversalStatus -eq 403) "Path traversal attempt rejected with 403"
+
+    # Dotfile (.git/config) and Pages _headers must not be exposed via local server
+    $gitConfigStatus = 0
+    try {
+      Invoke-WebRequest -Uri "http://127.0.0.1:$port/.git/config" -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch [System.Net.WebException] {
+      if ($_.Exception.Response) {
+        $gitConfigStatus = [int]$_.Exception.Response.StatusCode
+      }
+    }
+    Assert-True ($gitConfigStatus -eq 403) "GET /.git/config rejected with 403"
+
+    $headersStatus = 0
+    try {
+      Invoke-WebRequest -Uri "http://127.0.0.1:$port/_headers" -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch [System.Net.WebException] {
+      if ($_.Exception.Response) {
+        $headersStatus = [int]$_.Exception.Response.StatusCode
+      }
+    }
+    Assert-True ($headersStatus -eq 404) "GET /_headers blocked by allowlist (404)"
+
+    # Non-web server scripts must not be served over HTTP
+    $scriptStatus = 0
+    try {
+      Invoke-WebRequest -Uri "http://127.0.0.1:$port/start-app.ps1" -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch [System.Net.WebException] {
+      if ($_.Exception.Response) {
+        $scriptStatus = [int]$_.Exception.Response.StatusCode
+      }
+    }
+    Assert-True ($scriptStatus -eq 404) "GET /start-app.ps1 blocked by allowlist (404)"
+
+    # Proxy path traversal check
+    $apiDotStatus = 0
+    try {
+      Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/league/.." -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch [System.Net.WebException] {
+      if ($_.Exception.Response) {
+        $apiDotStatus = [int]$_.Exception.Response.StatusCode
+      }
+    }
+    Assert-True ($apiDotStatus -eq 400) "GET /api/league/.. rejected with 400"
 
     # 404 check for missing static file
     $missingStatus = 0
